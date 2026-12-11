@@ -12,7 +12,7 @@ mod drv;
 
 use std::ffi::{c_int, c_void};
 use std::ptr::null_mut;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use drv::{CUfunction, CUmodule, CUstream, Drv};
 
@@ -72,15 +72,29 @@ fn f16_to_f32(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-const GEMM_PTX: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../kernels/gemm.ptx"));
-const GEMM_HALF_PTX: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../kernels/gemm_half.ptx"));
+const GEMM_PTX: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../kernels/gemm.ptx"
+));
+const DGEMM_PTX: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../kernels/gemm_double.ptx"
+));
+const GEMM_HALF_PTX: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../kernels/gemm_half.ptx"
+));
+
+struct DgemmKernel {
+    _module: CUmodule,
+    function: CUfunction,
+}
 
 struct Kernels {
     module: CUmodule,
     hmodule: CUmodule,
     sgemm: CUfunction,
-    dgemm: CUfunction,
+    dgemm: OnceLock<Result<Option<DgemmKernel>, cublasStatus_t>>,
     saxpy: CUfunction,
     sscal: CUfunction,
     hgemm: CUfunction,
@@ -88,6 +102,39 @@ struct Kernels {
 
 unsafe impl Send for Kernels {}
 unsafe impl Sync for Kernels {}
+
+impl Kernels {
+    fn dgemm_function(&self) -> Result<CUfunction, cublasStatus_t> {
+        match self.dgemm.get_or_init(|| unsafe {
+            let drv = drv::get().ok_or(CUBLAS_STATUS_NOT_INITIALIZED)?;
+            let ptx = std::ffi::CString::new(DGEMM_PTX).unwrap();
+            let mut module: CUmodule = null_mut();
+            let result = (drv.cuModuleLoadData)(&mut module, ptx.as_ptr() as *const c_void);
+            if result == drv::CUDA_ERROR_INVALID_PTX {
+                // This optional kernel uses FP64, which not every device supports.
+                return Ok(None);
+            }
+            if result != 0 {
+                return Err(CUBLAS_STATUS_INTERNAL_ERROR);
+            }
+            let name = std::ffi::CString::new("dgemm").unwrap();
+            let mut function: CUfunction = null_mut();
+            if (drv.cuModuleGetFunction)(&mut function, module, name.as_ptr()) != 0
+                || function.is_null()
+            {
+                return Err(CUBLAS_STATUS_INTERNAL_ERROR);
+            }
+            Ok(Some(DgemmKernel {
+                _module: module,
+                function,
+            }))
+        }) {
+            Ok(Some(kernel)) => Ok(kernel.function),
+            Ok(None) => Err(CUBLAS_STATUS_NOT_SUPPORTED),
+            Err(status) => Err(*status),
+        }
+    }
+}
 
 fn kernels() -> Result<&'static Kernels, cublasStatus_t> {
     static K: Mutex<Option<&'static Kernels>> = Mutex::new(None);
@@ -120,7 +167,7 @@ fn kernels() -> Result<&'static Kernels, cublasStatus_t> {
             module,
             hmodule,
             sgemm: get("sgemm"),
-            dgemm: get("dgemm"),
+            dgemm: OnceLock::new(),
             saxpy: get("saxpy"),
             sscal: get("sscal"),
             hgemm: getf(hmodule, "hgemm"),
@@ -361,13 +408,34 @@ pub unsafe extern "C" fn cublasDgemm_v2(
     c: *mut f64,
     ldc: c_int,
 ) -> cublasStatus_t {
+    if handle.is_null() {
+        return CUBLAS_STATUS_NOT_INITIALIZED;
+    }
     let k_ = match kernels() {
         Ok(k) => k,
         Err(e) => return e,
     };
+    let dgemm = match k_.dgemm_function() {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
     launch_gemm(
-        handle, k_.dgemm, transa, transb, m, n, k, alpha as *const c_void, a as u64, lda, b as u64, ldb,
-        beta as *const c_void, c as u64, ldc, true,
+        handle,
+        dgemm,
+        transa,
+        transb,
+        m,
+        n,
+        k,
+        alpha as *const c_void,
+        a as u64,
+        lda,
+        b as u64,
+        ldb,
+        beta as *const c_void,
+        c as u64,
+        ldc,
+        true,
     )
 }
 

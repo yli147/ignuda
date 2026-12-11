@@ -12,6 +12,9 @@ pub type CUfunction = *mut c_void;
 pub type CUstream = *mut c_void;
 pub type CUevent = *mut c_void;
 
+// CUDA Driver API value for CUDA_ERROR_INVALID_PTX.
+pub const CUDA_ERROR_INVALID_PTX: CUresult = 218;
+
 macro_rules! driver {
     ($( $name:ident ( $($t:ty),* ) ;)*) => {
         pub struct Drv {
