@@ -60,7 +60,7 @@ jobs:
         run: |
           set -e
           PTX2SPV=target/release/ptx2spv
-          for ptx in kernels/gemm.ptx kernels/gemm_half.ptx samples/kernels.ptx; do
+          for ptx in kernels/gemm.ptx kernels/gemm_double.ptx kernels/gemm_half.ptx samples/kernels.ptx; do
             out="${ptx##*/}"; out="${out%.ptx}.spv"
             echo "== $ptx -> $out =="
             "$PTX2SPV" "$ptx" "$out"

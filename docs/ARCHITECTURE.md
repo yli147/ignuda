@@ -94,10 +94,13 @@ loaded**, and the integrity check inside it never runs.
 
 ### `crates/cublas` — `libcublas.so.12`
 
-A minimal BLAS. The kernels are compiled from `kernels/gemm.cu` to PTX once
-(checked in as `kernels/gemm.ptx`) and embedded; at runtime they are JIT'd
-through the driver like any other module. Correctness first: the GEMM is a
-one-thread-per-output-element kernel honouring column-major layout, leading
+A minimal BLAS. The FP32 kernels are compiled from `kernels/gemm.cu` to PTX
+(checked in as `kernels/gemm.ptx`); the FP64 kernel has its own
+`kernels/gemm_double.ptx` module. Both are embedded and JIT'd through the
+driver. The FP64 module loads lazily, so devices without native FP64 can still
+create a cuBLAS handle and use FP32/FP16 operations; `cublasDgemm` returns
+`CUBLAS_STATUS_NOT_SUPPORTED` on those devices. Correctness first: the GEMM is
+a one-thread-per-output-element kernel honouring column-major layout, leading
 dimensions, transpose flags, and host/device scalar pointer modes.
 
 ## Data flow of one kernel launch (runtime API)
